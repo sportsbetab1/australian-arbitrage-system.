@@ -71,17 +71,19 @@ def monitor(con, at=None):
             "last_scan_at": last.isoformat() if last else None}
 
 
-def reserve(con, sport_key, at=None):
+def reserve(con, sport_key, at=None, *, estimated_credits=RESERVATION):
     """Atomic quota reservation; no automatic trial start."""
     import re
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", sport_key):
         raise ValueError("Invalid sport key")
+    if type(estimated_credits) is not int or not 1 <= estimated_credits <= LIMIT:
+        raise ValueError("Invalid estimated credit cost")
     at = at or datetime.now(timezone.utc)
     with con.transaction():
         initialize(con)
         con.execute("SELECT pg_advisory_xact_lock(350024)")
         status = monitor(con, at)
-        if status["status"] != "active" or status["credits_remaining"] < RESERVATION:
+        if status["status"] != "active" or status["credits_remaining"] < estimated_credits:
             return None
         recent = con.execute(
             "SELECT 1 FROM trial_requests WHERE sport_key=%s AND reserved_at>%s LIMIT 1",
@@ -91,7 +93,7 @@ def reserve(con, sport_key, at=None):
             return None
         return con.execute(
             "INSERT INTO trial_requests(sport_key,reserved_at,reserved_credits) "
-            "VALUES (%s,%s,%s) RETURNING id", (sport_key,at,RESERVATION)
+            "VALUES (%s,%s,%s) RETURNING id", (sport_key,at,estimated_credits)
         ).fetchone()[0]
 
 
