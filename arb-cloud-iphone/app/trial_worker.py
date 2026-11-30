@@ -50,7 +50,7 @@ def _market_line(key, outcomes, home, away):
 
 
 def qualifying_markets(event, now):
-    """Count each exact market/line once, using complementary quotes from distinct books."""
+    """Return the best quoted pair per exact line for manual verification."""
     home, away = event.get("home_team"), event.get("away_team")
     if not home or not away or home == away:
         return []
@@ -78,20 +78,37 @@ def qualifying_markets(event, now):
                     continue
                 books = quotes.setdefault(line, {}).setdefault(outcome["name"], {})
                 effective = 1 + (price - 1) * (1 - commission)
-                books[book] = max(books.get(book, 0), effective)
+                prior = books.get(book)
+                if prior is None or effective > prior["effective_odds"]:
+                    books[book] = {
+                        "bookmaker": book,
+                        "selection": outcome["name"],
+                        "point": outcome.get("point"),
+                        "decimal_odds": price,
+                        "effective_odds": effective,
+                        "commission_pct": commission * 100,
+                        "quoted_at": updated_at.isoformat(),
+                    }
     qualified = []
     for (key, line), sides in quotes.items():
         if len(sides) != 2:
             continue
         left, right = sides.values()
-        best_roi = max((
-            1 / (1 / a + 1 / b) - 1
+        pairs = (
+            (1 / (1 / a["effective_odds"] + 1 / b["effective_odds"]) - 1, a, b)
             for book_a, a in left.items()
             for book_b, b in right.items()
             if book_a != book_b
-        ), default=0)
+        )
+        best_roi, leg_a, leg_b = max(pairs, key=lambda pair: pair[0], default=(0, None, None))
         if best_roi >= MIN_NET_ROI:
-            qualified.append({"market": key, "line": line, "net_roi": best_roi})
+            qualified.append({
+                "market": key,
+                "line": line,
+                "net_roi": best_roi,
+                "status": "quote_only",
+                "legs": [leg_a, leg_b],
+            })
     return qualified
 
 
