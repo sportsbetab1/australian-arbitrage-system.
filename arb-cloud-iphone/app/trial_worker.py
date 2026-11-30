@@ -8,7 +8,10 @@ from app.global_scanner import TRIAL_REGIONS, TRIAL_REQUEST_RESERVATION, support
 from scripts.trial_credit_ledger import connect, start, monitor, reserve, reconcile
 
 ALLOWED = ("Sportsbet", "Betfair", "PointsBet", "Unibet", "Dabble", "Picklebet", "Ladbrokes")
-INTERVAL = 15 * 60
+OVERAGE_BUFFER = 50
+# Thirty 10-credit requests fit in the spendable budget over 24 hours.
+INTERVAL_MINUTES = 48
+INTERVAL = INTERVAL_MINUTES * 60
 _started = False
 _lock = threading.Lock()
 _last_error = None
@@ -32,11 +35,14 @@ def scan_once():
         if state["status"] in ("expired", "stopped", "budget_exhausted"):
             return
         # Keep the 50-credit provider-overage buffer after reserving this request.
-        if state["credits_remaining"] < 50 + TRIAL_REQUEST_RESERVATION:
+        if state["credits_remaining"] < OVERAGE_BUFFER + TRIAL_REQUEST_RESERVATION:
             return
         # Rotate across competitions using the durable request history.
         from scripts.trial_credit_ledger import initialize
         initialize(con)
+        latest = con.execute("SELECT MAX(reserved_at) FROM trial_requests").fetchone()[0]
+        if latest is not None and (datetime.now(timezone.utc) - latest).total_seconds() < INTERVAL:
+            return
         rows = con.execute("SELECT sport_key, COUNT(*) FROM trial_requests GROUP BY sport_key").fetchall()
         counts = dict(rows)
         sport = min(sports, key=lambda s: (counts.get(s, 0), s))
@@ -91,4 +97,4 @@ def start_worker():
         threading.Thread(target=_loop, name="trial-odds-worker", daemon=True).start()
 
 def worker_info():
-    return {"scanner_enabled": enabled(), "last_error": _last_error, "interval_minutes": 15}
+    return {"scanner_enabled": enabled(), "last_error": _last_error, "interval_minutes": INTERVAL_MINUTES}
