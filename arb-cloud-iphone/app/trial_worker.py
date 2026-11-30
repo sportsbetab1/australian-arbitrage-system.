@@ -1,4 +1,6 @@
 """Free-tier best-effort, quota-guarded scanner. No bet placement."""
+import json
+import logging
 import os
 import time
 import threading
@@ -6,6 +8,8 @@ from datetime import datetime, timezone
 from app.odds import fetch_json, build_h2h_candidates
 from app.global_scanner import TRIAL_REGIONS, TRIAL_REQUEST_RESERVATION, supported_sports, eligible_bookmakers
 from scripts.trial_credit_ledger import connect, start, monitor, reserve, reconcile
+
+logger = logging.getLogger("uvicorn.error")
 
 ALLOWED = ("Sportsbet", "Betfair", "PointsBet", "Unibet", "Dabble", "Picklebet", "Ladbrokes")
 OVERAGE_BUFFER = 50
@@ -56,8 +60,8 @@ def scan_once():
             "regions": ",".join(TRIAL_REGIONS), "markets": "h2h", "oddsFormat": "decimal",
             "dateFormat": "iso"
         })
-        from app.odds import build_h2h_candidates
-        candidates = build_h2h_candidates(eligible_bookmakers(events, ALLOWED))
+        eligible_events = eligible_bookmakers(events, ALLOWED)
+        candidates = build_h2h_candidates(eligible_events)
         qualified = 0
         for candidate in candidates:
             outcomes = candidate["outcomes"]
@@ -74,10 +78,28 @@ def scan_once():
                 from scripts.trial_credit_ledger import stop
                 stop(con)
                 _last_error = "Unexpected provider request cost; scanner paused"
+        eligible_ids = {event.get("id") for event in eligible_events}
+        for event in events:
+            logger.info("TRIAL_GAME %s", json.dumps({
+                "scan_id": request_id,
+                "event_id": event.get("id"),
+                "home": event.get("home_team"),
+                "away": event.get("away_team"),
+                "starts_at": event.get("commence_time"),
+                "approved_bookmaker_odds": event.get("id") in eligible_ids,
+            }))
+        logger.info("TRIAL_SCAN %s", json.dumps({
+            "scan_id": request_id, "competition": sport, "status": "completed",
+            "games": len(events), "qualified": qualified, "reported_credits": cost,
+        }))
     except Exception as exc:
         _last_error = type(exc).__name__
         with connect() as con:
             reconcile(con, request_id, None, 0, "provider_error")
+        logger.info("TRIAL_SCAN %s", json.dumps({
+            "scan_id": request_id, "competition": sport, "status": "provider_error",
+            "error": _last_error,
+        }))
 
 def _loop():
     global _last_error
