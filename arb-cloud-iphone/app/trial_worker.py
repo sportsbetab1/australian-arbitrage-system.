@@ -4,7 +4,7 @@ import time
 import threading
 from datetime import datetime, timezone
 from app.odds import fetch_json, build_h2h_candidates
-from app.global_scanner import supported_sports, eligible_bookmakers
+from app.global_scanner import TRIAL_REGIONS, TRIAL_REQUEST_RESERVATION, supported_sports, eligible_bookmakers
 from scripts.trial_credit_ledger import connect, start, monitor, reserve, reconcile
 
 ALLOWED = ("Sportsbet", "Betfair", "PointsBet", "Unibet", "Dabble", "Picklebet", "Ladbrokes")
@@ -31,9 +31,8 @@ def scan_once():
         state = monitor(con)
         if state["status"] in ("expired", "stopped", "budget_exhausted"):
             return
-        # Reserve a conservative 8 credits per AU h2h request and keep a 50-credit
-        # provider-overage buffer. Never attempt a request near the full cap.
-        if state["credits_used_or_reserved"] >= 300:
+        # Keep the 50-credit provider-overage buffer after reserving this request.
+        if state["credits_remaining"] < 50 + TRIAL_REQUEST_RESERVATION:
             return
         # Rotate across competitions using the durable request history.
         from scripts.trial_credit_ledger import initialize
@@ -43,12 +42,12 @@ def scan_once():
         sport = min(sports, key=lambda s: (counts.get(s, 0), s))
         if state["status"] == "not_started":
             start(con)
-        request_id = reserve(con, sport)
+        request_id = reserve(con, sport, estimated_credits=TRIAL_REQUEST_RESERVATION)
         if request_id is None:
             return
     try:
         events, usage = fetch_json(key, f"sports/{sport}/odds", {
-            "regions": "au", "markets": "h2h", "oddsFormat": "decimal",
+            "regions": ",".join(TRIAL_REGIONS), "markets": "h2h", "oddsFormat": "decimal",
             "dateFormat": "iso"
         })
         from app.odds import build_h2h_candidates
@@ -65,7 +64,7 @@ def scan_once():
         # Unknown cost: keep full reservation. Abnormally high cost: stop further scanning.
         with connect() as con:
             reconcile(con, request_id, cost, qualified, "completed")
-            if cost is not None and cost > 8:
+            if cost is not None and cost > TRIAL_REQUEST_RESERVATION:
                 from scripts.trial_credit_ledger import stop
                 stop(con)
                 _last_error = "Unexpected provider request cost; scanner paused"

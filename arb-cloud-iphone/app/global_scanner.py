@@ -8,7 +8,7 @@ import re
 
 SPORT_PREFIXES = ("soccer_", "tennis_", "basketball_", "rugbyleague_", "aussierules_", "cricket_")
 SPORT_EXACT = {"basketball_nba", "rugbyleague_nrl", "aussierules_afl"}
-REGIONS = ("au", "uk", "eu", "us")
+REGIONS = ("au", "uk", "eu", "us", "us2", "ca", "de", "fi", "fr", "se")
 WEEKLY_TOTAL = 2_000_000
 AUTOMATED_LIMIT = 1_500_000
 WEEK_SECONDS = 7 * 24 * 3600
@@ -123,8 +123,8 @@ def reconcile_scan(con, scan_id, actual_points, status):
 # Trial mode is deliberately fail-closed and persists across server restarts.
 TRIAL_CREDIT_LIMIT = 350
 TRIAL_DURATION_SECONDS = 24 * 3600
-TRIAL_REGIONS = ("au",)
-TRIAL_REQUEST_RESERVATION = 1
+TRIAL_REGIONS = REGIONS
+TRIAL_REQUEST_RESERVATION = len(TRIAL_REGIONS)
 
 
 def trial_status(con, at):
