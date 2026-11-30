@@ -14,14 +14,15 @@ logger = logging.getLogger("uvicorn.error")
 
 BOOKMAKER_KEYS = (
     "sportsbet", "betfair_ex_au", "pointsbetau", "unibet", "dabble_au",
-    "picklebet_au", "ladbrokes_au",
+    "picklebet_au", "ladbrokes_au", "betr_au", "betright", "neds", "playup",
 )
+BET365_KEY = "bet365_au"
+BET365_COMPETITIONS = {"aussierules_afl", "rugbyleague_nrl"}
 MARKETS = ("h2h", "spreads", "totals")
-REQUEST_CREDITS = len(MARKETS) * ((len(BOOKMAKER_KEYS) + 9) // 10)
 MIN_NET_ROI = 0.015
 OVERAGE_BUFFER = 50
-# At most 96 three-credit scans fit under the 300-credit spendable budget.
-INTERVAL_MINUTES = 15
+# At most 48 six-credit scans fit under the 300-credit spendable budget.
+INTERVAL_MINUTES = 30
 INTERVAL = INTERVAL_MINUTES * 60
 _started = False
 _lock = threading.Lock()
@@ -29,6 +30,12 @@ _last_error = None
 
 def enabled():
     return os.getenv("TRIAL_AUTO_SCAN", "").lower() == "true" and bool(os.getenv("ODDS_API_KEY")) and bool(os.getenv("TRIAL_DATABASE_URL"))
+
+def bookmakers_for(sport_key):
+    if sport_key in BET365_COMPETITIONS:
+        return (*BOOKMAKER_KEYS, BET365_KEY)
+    return BOOKMAKER_KEYS
+
 
 def _market_line(key, outcomes, home, away):
     if len(outcomes) != 2:
@@ -54,11 +61,13 @@ def qualifying_markets(event, now):
     home, away = event.get("home_team"), event.get("away_team")
     if not home or not away or home == away:
         return []
-    soccer = str(event.get("sport_key", "")).startswith("soccer_")
+    sport_key = str(event.get("sport_key", ""))
+    soccer = sport_key.startswith("soccer_")
+    approved_books = bookmakers_for(sport_key)
     quotes = {}
     for bookmaker in event.get("bookmakers", []):
         book = bookmaker.get("key")
-        if book not in BOOKMAKER_KEYS:
+        if book not in approved_books:
             continue
         commission = 0.06 if book == "betfair_ex_au" else 0
         for market in bookmaker.get("markets", []):
@@ -143,9 +152,6 @@ def scan_once():
         state = monitor(con)
         if state["status"] in ("expired", "stopped", "budget_exhausted"):
             return
-        # Keep the 50-credit provider-overage buffer after reserving this request.
-        if state["credits_remaining"] < OVERAGE_BUFFER + REQUEST_CREDITS:
-            return
         # Rotate across competitions using the durable request history.
         from scripts.trial_credit_ledger import initialize
         initialize(con)
@@ -156,16 +162,20 @@ def scan_once():
             "SELECT sport_key, MAX(reserved_at) FROM trial_requests GROUP BY sport_key"
         ).fetchall()
         sport = next_competition(sports, history)
+        requested_books = bookmakers_for(sport)
+        request_credits = len(MARKETS) * ((len(requested_books) + 9) // 10)
+        if state["credits_remaining"] < OVERAGE_BUFFER + request_credits:
+            return
         if state["status"] == "not_started":
             start(con)
-        request_id = reserve(con, sport, estimated_credits=REQUEST_CREDITS)
+        request_id = reserve(con, sport, estimated_credits=request_credits)
         if request_id is None:
             return
     try:
         scan_time = datetime.now(timezone.utc)
         deadline = scan_time + timedelta(hours=SCAN_CONFIG["event_window_hours"])
         events, usage = fetch_json(key, f"sports/{sport}/odds", {
-            "bookmakers": ",".join(BOOKMAKER_KEYS),
+            "bookmakers": ",".join(requested_books),
             "markets": ",".join(MARKETS),
             "oddsFormat": "decimal",
             "dateFormat": "iso",
@@ -181,7 +191,7 @@ def scan_once():
             if starts_at is None or not observed_at < starts_at <= deadline:
                 continue
             books = sorted({book["key"] for book in event.get("bookmakers", [])
-                            if book.get("key") in BOOKMAKER_KEYS})
+                            if book.get("key") in requested_books})
             game_logs.append({
                 "scan_id": request_id,
                 "event_id": event.get("id"),
@@ -197,7 +207,7 @@ def scan_once():
         # Unknown cost: keep full reservation. Abnormally high cost: stop further scanning.
         with connect() as con:
             reconcile(con, request_id, cost, qualified, "completed")
-            if cost is not None and cost > REQUEST_CREDITS:
+            if cost is not None and cost > request_credits:
                 from scripts.trial_credit_ledger import stop
                 stop(con)
                 _last_error = "Unexpected provider request cost; scanner paused"
@@ -207,6 +217,7 @@ def scan_once():
             "scan_id": request_id, "competition": sport, "status": "completed",
             "games": len(game_logs), "qualified": qualified, "reported_credits": cost,
             "markets_requested": MARKETS,
+            "bookmakers_requested": requested_books,
         }))
     except Exception as exc:
         _last_error = type(exc).__name__
