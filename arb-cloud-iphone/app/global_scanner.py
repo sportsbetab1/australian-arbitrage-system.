@@ -16,6 +16,7 @@ TRIAL_BOOKMAKERS = {
     "dabble_au": "Dabble",
     "picklebet_au": "Picklebet",
     "ladbrokes_au": "Ladbrokes",
+    "unibet": "Unibet",
 }
 MIN_NET_ROI = 0.015
 WEEKLY_TOTAL = 2_000_000
@@ -218,3 +219,22 @@ def reserve_trial_scan(con, sport_key, at):
         (billing_week_start(at).isoformat(), sport_key, at.isoformat(), TRIAL_REQUEST_RESERVATION, "trial_reserved"),
     )
     return cursor.lastrowid, None
+
+
+def count_qualified_h2h(candidates):
+    qualified = 0
+    for candidate in candidates:
+        outcomes = candidate["outcomes"]
+        if len(outcomes) != 2:
+            continue
+        effective = [1 + (float(x["odds"]) - 1) * (1 - float(x["commission_pct"]) / 100) for x in outcomes]
+        if min(effective) <= 1:
+            continue
+        total_stake = 500.0
+        inverse_sum = sum(1 / price for price in effective)
+        first_stake = round(total_stake * (1 / effective[0]) / inverse_sum, 2)
+        second_stake = round(total_stake - first_stake, 2)
+        payout = min(first_stake * effective[0], second_stake * effective[1])
+        if min(first_stake, second_stake) > 0 and (payout - total_stake) / total_stake >= MIN_NET_ROI:
+            qualified += 1
+    return qualified
