@@ -9,6 +9,16 @@ import re
 SPORT_PREFIXES = ("soccer_", "tennis_", "basketball_", "rugbyleague_", "aussierules_", "cricket_")
 SPORT_EXACT = {"basketball_nba", "rugbyleague_nrl", "aussierules_afl"}
 REGIONS = ("au", "uk", "eu", "us", "us2", "ca", "de", "fi", "fr", "se")
+TRIAL_BOOKMAKERS = {
+    "sportsbet": "Sportsbet",
+    "betfair_ex_au": "Betfair",
+    "pointsbetau": "PointsBet",
+    "dabble_au": "Dabble",
+    "picklebet_au": "Picklebet",
+    "ladbrokes_au": "Ladbrokes",
+    "unibet": "Unibet",
+}
+MIN_NET_ROI = 0.015
 WEEKLY_TOTAL = 2_000_000
 AUTOMATED_LIMIT = 1_500_000
 WEEK_SECONDS = 7 * 24 * 3600
@@ -42,9 +52,10 @@ def eligible_bookmakers(events, allowed):
         if not isinstance(event, dict):
             continue
         matching = [
-            bookmaker for bookmaker in event.get("bookmakers", [])
+            {**bookmaker, "title": TRIAL_BOOKMAKERS[bookmaker["key"]]}
+            for bookmaker in event.get("bookmakers", [])
             if isinstance(bookmaker, dict)
-            and str(bookmaker.get("title", "")).casefold().strip() in names
+            and TRIAL_BOOKMAKERS.get(str(bookmaker.get("key")), "").casefold() in names
         ]
         if matching:
             filtered.append({**event, "bookmakers": matching})
@@ -54,7 +65,7 @@ def eligible_bookmakers(events, allowed):
 SCAN_CONFIG = {
     "mode": "adaptive",
     "automated_budget_percent": 75,
-    "minimum_net_roi_percent": 2.0,
+    "minimum_net_roi_percent": MIN_NET_ROI * 100,
     "regions": REGIONS,
     "event_window_hours": 24,
     "minimum_repeat_interval_minutes": 5,
@@ -123,8 +134,22 @@ def reconcile_scan(con, scan_id, actual_points, status):
 # Trial mode is deliberately fail-closed and persists across server restarts.
 TRIAL_CREDIT_LIMIT = 350
 TRIAL_DURATION_SECONDS = 24 * 3600
-TRIAL_REGIONS = REGIONS
-TRIAL_REQUEST_RESERVATION = len(TRIAL_REGIONS)
+TRIAL_REGIONS = ("au",)
+TRIAL_REQUEST_RESERVATION = (len(TRIAL_BOOKMAKERS) + 9) // 10
+
+
+def trial_odds_query(at):
+    from datetime import timedelta
+
+    deadline = at + timedelta(hours=SCAN_CONFIG["event_window_hours"])
+    return {
+        "bookmakers": ",".join(TRIAL_BOOKMAKERS),
+        "markets": "h2h",
+        "oddsFormat": "decimal",
+        "dateFormat": "iso",
+        "commenceTimeFrom": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commenceTimeTo": deadline.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
 
 
 def trial_status(con, at):
@@ -194,3 +219,22 @@ def reserve_trial_scan(con, sport_key, at):
         (billing_week_start(at).isoformat(), sport_key, at.isoformat(), TRIAL_REQUEST_RESERVATION, "trial_reserved"),
     )
     return cursor.lastrowid, None
+
+
+def count_qualified_h2h(candidates):
+    qualified = 0
+    for candidate in candidates:
+        outcomes = candidate["outcomes"]
+        if len(outcomes) != 2:
+            continue
+        effective = [1 + (float(x["odds"]) - 1) * (1 - float(x["commission_pct"]) / 100) for x in outcomes]
+        if min(effective) <= 1:
+            continue
+        total_stake = 500.0
+        inverse_sum = sum(1 / price for price in effective)
+        first_stake = round(total_stake * (1 / effective[0]) / inverse_sum, 2)
+        second_stake = round(total_stake - first_stake, 2)
+        payout = min(first_stake * effective[0], second_stake * effective[1])
+        if min(first_stake, second_stake) > 0 and (payout - total_stake) / total_stake >= MIN_NET_ROI:
+            qualified += 1
+    return qualified

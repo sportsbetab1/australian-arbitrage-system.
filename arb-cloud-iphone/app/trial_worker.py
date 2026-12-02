@@ -6,15 +6,19 @@ import time
 import threading
 from datetime import datetime, timezone
 from app.odds import fetch_json, build_h2h_candidates
-from app.global_scanner import TRIAL_REGIONS, TRIAL_REQUEST_RESERVATION, supported_sports, eligible_bookmakers
+from app.worldwide_scanner import scan_worldwide
+from app.global_scanner import (
+    SCAN_CONFIG, TRIAL_REQUEST_RESERVATION, count_qualified_h2h, eligible_bookmakers,
+    supported_sports, trial_odds_query,
+)
 from scripts.trial_credit_ledger import connect, start, monitor, reserve, reconcile
 
 logger = logging.getLogger("uvicorn.error")
 
 ALLOWED = ("Sportsbet", "Betfair", "PointsBet", "Unibet", "Dabble", "Picklebet", "Ladbrokes")
 OVERAGE_BUFFER = 50
-# Thirty 10-credit requests fit in the spendable budget over 24 hours.
-INTERVAL_MINUTES = 48
+# At one credit per request, five-minute scans fit within the 300-credit allowance.
+INTERVAL_MINUTES = SCAN_CONFIG["minimum_repeat_interval_minutes"]
 INTERVAL = INTERVAL_MINUTES * 60
 _started = False
 _lock = threading.Lock()
@@ -36,7 +40,14 @@ def scan_once():
         return
     with connect() as con:
         state = monitor(con)
-        if state["status"] in ("expired", "stopped", "budget_exhausted"):
+        if state["status"] == "expired":
+            # The connection owns the lock for the sweep and releases it on close.
+            locked = con.execute("SELECT pg_try_advisory_lock(350025)").fetchone()[0]
+            if locked:
+                scan_worldwide(key, catalog)
+                _last_error = None
+            return
+        if state["status"] in ("stopped", "budget_exhausted"):
             return
         # Keep the 50-credit provider-overage buffer after reserving this request.
         if state["credits_remaining"] < OVERAGE_BUFFER + TRIAL_REQUEST_RESERVATION:
@@ -56,20 +67,12 @@ def scan_once():
         if request_id is None:
             return
     try:
-        events, usage = fetch_json(key, f"sports/{sport}/odds", {
-            "regions": ",".join(TRIAL_REGIONS), "markets": "h2h", "oddsFormat": "decimal",
-            "dateFormat": "iso"
-        })
+        events, usage = fetch_json(
+            key, f"sports/{sport}/odds", trial_odds_query(datetime.now(timezone.utc)),
+        )
         eligible_events = eligible_bookmakers(events, ALLOWED)
         candidates = build_h2h_candidates(eligible_events)
-        qualified = 0
-        for candidate in candidates:
-            outcomes = candidate["outcomes"]
-            if len(outcomes) != 2:
-                continue
-            effective = [1 + (float(x["odds"]) - 1) * (1 - float(x["commission_pct"]) / 100) for x in outcomes]
-            if all(x > 1 for x in effective) and (1 / sum(1 / x for x in effective) - 1) * 100 >= 2:
-                qualified += 1
+        qualified = count_qualified_h2h(candidates)
         cost = usage.get("request_cost")
         # Unknown cost: keep full reservation. Abnormally high cost: stop further scanning.
         with connect() as con:

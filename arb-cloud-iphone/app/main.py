@@ -30,7 +30,11 @@ from app import database as database_module
 from app.database import get_db, init_db, migrate_position_schema
 from scripts.backup_db import create_backup
 from app.odds import OddsProviderError, build_h2h_candidates, fetch_json
-from app.global_scanner import supported_sports, REGIONS, SCAN_CONFIG, reserve_scan, reconcile_scan, eligible_bookmakers, reserve_trial_scan, trial_status, TRIAL_REGIONS
+from app.global_scanner import (
+    MIN_NET_ROI, REGIONS, SCAN_CONFIG, TRIAL_BOOKMAKERS, TRIAL_REGIONS,
+    eligible_bookmakers, reconcile_scan, reserve_scan, reserve_trial_scan,
+    supported_sports, trial_odds_query, trial_status,
+)
 from app.customer_api import router as customer_router
 
 # ============================================================
@@ -44,7 +48,6 @@ SETTLEMENT_BUFFER_LIMIT = 1000.00
 
 MAX_EXPOSURE_PERCENT = 0.75
 PROTECTED_RESERVE_PERCENT = 0.25
-MIN_NET_ROI = 0.015
 
 REINVESTMENT_PERCENT = 0.75
 WITHDRAWAL_PERCENT = 0.25
@@ -1287,6 +1290,7 @@ def global_scan_config():
         "trial_limit": 350,
         "trial_duration_hours": 24,
         "trial_regions": list(TRIAL_REGIONS),
+        "trial_bookmakers": list(TRIAL_BOOKMAKERS.values()),
     }
 
 
@@ -1352,8 +1356,8 @@ def global_trial_monitor():
 @app.post("/api/odds/global/scan/{sport_key}")
 def scan_global_competition(sport_key: str):
     """Manually triggered, quota-gated global scan. No automatic scheduler yet."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sport_key):
-        raise HTTPException(400, "Invalid competition key.")
+    if not supported_sports([{"key": sport_key}]):
+        raise HTTPException(400, "Unsupported competition key.")
     timestamp = now()
     with closing(db()) as con:
         con.execute("BEGIN IMMEDIATE")
@@ -1365,12 +1369,7 @@ def scan_global_competition(sport_key: str):
         events, usage = fetch_json(
             os.getenv("ODDS_API_KEY", ""),
             f"sports/{sport_key}/odds",
-            {
-                "regions": ",".join(TRIAL_REGIONS),
-                "markets": "h2h",
-                "oddsFormat": "decimal",
-                "dateFormat": "iso",
-            },
+            trial_odds_query(timestamp),
             base_url=os.getenv("ODDS_API_BASE", "https://api.the-odds-api.com/v4"),
         )
         if not isinstance(events, list):
@@ -1405,7 +1404,7 @@ def scan_global_competition(sport_key: str):
             outcomes=raw["outcomes"], total_stake=500.0,
         )
         calculation = calculate(candidate)
-        if calculation["net_roi"] < SCAN_CONFIG["minimum_net_roi_percent"] / 100:
+        if calculation["net_roi"] < MIN_NET_ROI:
             continue
         if min(calculation["stakes"]) <= 0:
             continue
