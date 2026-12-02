@@ -9,6 +9,15 @@ import re
 SPORT_PREFIXES = ("soccer_", "tennis_", "basketball_", "rugbyleague_", "aussierules_", "cricket_")
 SPORT_EXACT = {"basketball_nba", "rugbyleague_nrl", "aussierules_afl"}
 REGIONS = ("au", "uk", "eu", "us", "us2", "ca", "de", "fi", "fr", "se")
+TRIAL_BOOKMAKERS = {
+    "sportsbet": "Sportsbet",
+    "betfair_ex_au": "Betfair",
+    "pointsbetau": "PointsBet",
+    "dabble_au": "Dabble",
+    "picklebet_au": "Picklebet",
+    "ladbrokes_au": "Ladbrokes",
+}
+MIN_NET_ROI = 0.015
 WEEKLY_TOTAL = 2_000_000
 AUTOMATED_LIMIT = 1_500_000
 WEEK_SECONDS = 7 * 24 * 3600
@@ -42,9 +51,10 @@ def eligible_bookmakers(events, allowed):
         if not isinstance(event, dict):
             continue
         matching = [
-            bookmaker for bookmaker in event.get("bookmakers", [])
+            {**bookmaker, "title": TRIAL_BOOKMAKERS[bookmaker["key"]]}
+            for bookmaker in event.get("bookmakers", [])
             if isinstance(bookmaker, dict)
-            and str(bookmaker.get("title", "")).casefold().strip() in names
+            and TRIAL_BOOKMAKERS.get(str(bookmaker.get("key")), "").casefold() in names
         ]
         if matching:
             filtered.append({**event, "bookmakers": matching})
@@ -54,7 +64,7 @@ def eligible_bookmakers(events, allowed):
 SCAN_CONFIG = {
     "mode": "adaptive",
     "automated_budget_percent": 75,
-    "minimum_net_roi_percent": 2.0,
+    "minimum_net_roi_percent": MIN_NET_ROI * 100,
     "regions": REGIONS,
     "event_window_hours": 24,
     "minimum_repeat_interval_minutes": 5,
@@ -123,8 +133,22 @@ def reconcile_scan(con, scan_id, actual_points, status):
 # Trial mode is deliberately fail-closed and persists across server restarts.
 TRIAL_CREDIT_LIMIT = 350
 TRIAL_DURATION_SECONDS = 24 * 3600
-TRIAL_REGIONS = REGIONS
-TRIAL_REQUEST_RESERVATION = len(TRIAL_REGIONS)
+TRIAL_REGIONS = ("au",)
+TRIAL_REQUEST_RESERVATION = (len(TRIAL_BOOKMAKERS) + 9) // 10
+
+
+def trial_odds_query(at):
+    from datetime import timedelta
+
+    deadline = at + timedelta(hours=SCAN_CONFIG["event_window_hours"])
+    return {
+        "bookmakers": ",".join(TRIAL_BOOKMAKERS),
+        "markets": "h2h",
+        "oddsFormat": "decimal",
+        "dateFormat": "iso",
+        "commenceTimeFrom": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commenceTimeTo": deadline.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
 
 
 def trial_status(con, at):
