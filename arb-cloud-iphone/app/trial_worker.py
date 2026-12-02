@@ -6,8 +6,9 @@ import time
 import threading
 from datetime import datetime, timezone
 from app.odds import fetch_json, build_h2h_candidates
+from app.worldwide_scanner import scan_worldwide
 from app.global_scanner import (
-    MIN_NET_ROI, SCAN_CONFIG, TRIAL_REQUEST_RESERVATION, eligible_bookmakers,
+    SCAN_CONFIG, TRIAL_REQUEST_RESERVATION, count_qualified_h2h, eligible_bookmakers,
     supported_sports, trial_odds_query,
 )
 from scripts.trial_credit_ledger import connect, start, monitor, reserve, reconcile
@@ -39,7 +40,14 @@ def scan_once():
         return
     with connect() as con:
         state = monitor(con)
-        if state["status"] in ("expired", "stopped", "budget_exhausted"):
+        if state["status"] == "expired":
+            # The connection owns the lock for the sweep and releases it on close.
+            locked = con.execute("SELECT pg_try_advisory_lock(350025)").fetchone()[0]
+            if locked:
+                scan_worldwide(key, catalog)
+                _last_error = None
+            return
+        if state["status"] in ("stopped", "budget_exhausted"):
             return
         # Keep the 50-credit provider-overage buffer after reserving this request.
         if state["credits_remaining"] < OVERAGE_BUFFER + TRIAL_REQUEST_RESERVATION:
@@ -64,21 +72,7 @@ def scan_once():
         )
         eligible_events = eligible_bookmakers(events, ALLOWED)
         candidates = build_h2h_candidates(eligible_events)
-        qualified = 0
-        for candidate in candidates:
-            outcomes = candidate["outcomes"]
-            if len(outcomes) != 2:
-                continue
-            effective = [1 + (float(x["odds"]) - 1) * (1 - float(x["commission_pct"]) / 100) for x in outcomes]
-            if min(effective) <= 1:
-                continue
-            total_stake = 500.0
-            inverse_sum = sum(1 / price for price in effective)
-            first_stake = round(total_stake * (1 / effective[0]) / inverse_sum, 2)
-            second_stake = round(total_stake - first_stake, 2)
-            payout = min(first_stake * effective[0], second_stake * effective[1])
-            if min(first_stake, second_stake) > 0 and (payout - total_stake) / total_stake >= MIN_NET_ROI:
-                qualified += 1
+        qualified = count_qualified_h2h(candidates)
         cost = usage.get("request_cost")
         # Unknown cost: keep full reservation. Abnormally high cost: stop further scanning.
         with connect() as con:
