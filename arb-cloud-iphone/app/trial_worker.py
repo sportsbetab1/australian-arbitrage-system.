@@ -6,7 +6,7 @@ import time
 import threading
 from datetime import datetime, timezone
 from app.odds import fetch_json, build_h2h_candidates
-from app.worldwide_scanner import scan_worldwide
+from app.expanded_scanner import scan_expanded
 from app.global_scanner import (
     SCAN_CONFIG, TRIAL_REQUEST_RESERVATION, count_qualified_h2h, eligible_bookmakers,
     supported_sports, trial_odds_query,
@@ -33,7 +33,7 @@ def scan_once():
         return
     key = os.environ["ODDS_API_KEY"]
     # Sports catalog is a zero-credit endpoint; do not start the clock if discovery fails.
-    catalog, _ = fetch_json(key, "sports", {"all": "false"})
+    catalog, usage = fetch_json(key, "sports", {"all": "false"})
     sports = supported_sports(catalog)
     if not sports:
         _last_error = "No active supported competitions"
@@ -41,10 +41,13 @@ def scan_once():
     with connect() as con:
         state = monitor(con)
         if state["status"] == "expired":
+            if os.getenv("EXPANDED_AUTO_SCAN", "").lower() != "true":
+                return
             # The connection owns the lock for the sweep and releases it on close.
             locked = con.execute("SELECT pg_try_advisory_lock(350025)").fetchone()[0]
             if locked:
-                scan_worldwide(key, catalog)
+                extra_books = os.getenv("EXPANDED_EXTRA_BOOKMAKERS", "").split(",")
+                scan_expanded(con, key, catalog, usage, extra_books)
                 _last_error = None
             return
         if state["status"] in ("stopped", "budget_exhausted"):
