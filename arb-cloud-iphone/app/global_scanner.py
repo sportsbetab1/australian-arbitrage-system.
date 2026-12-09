@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 import re
 
 SPORT_PREFIXES = ("soccer_", "tennis_", "basketball_", "rugbyleague_", "aussierules_", "cricket_")
-SPORT_EXACT = {"basketball_nba", "rugbyleague_nrl", "aussierules_afl"}
+SPORT_EXACT = {
+    "americanfootball_nfl", "americanfootball_ncaaf", "icehockey_nhl",
+    "baseball_mlb", "mma_mixed_martial_arts",
+}
 REGIONS = ("au", "uk", "eu", "us", "us2", "ca", "de", "fi", "fr", "se")
 TRIAL_BOOKMAKERS = {
     "sportsbet": "Sportsbet",
@@ -34,6 +37,7 @@ def supported_sports(catalog):
         and KEY_PATTERN.fullmatch(entry["key"])
         and (entry["key"].startswith(SPORT_PREFIXES) or entry["key"] in SPORT_EXACT)
         and entry.get("active", True)
+        and not entry.get("has_outrights", False)
     })
 
 
